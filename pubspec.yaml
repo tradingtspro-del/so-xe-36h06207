@@ -1,0 +1,27 @@
+name: hai_oanh_36h06207_app
+description: Sổ theo dõi chi phí xe 36H-062.07.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  sqflite: ^2.4.1
+  path: ^1.9.0
+  path_provider: ^2.1.5
+  pdf: ^3.11.3
+  printing: ^5.14.2
+  share_plus: ^10.1.4
+  cross_file: ^0.3.4+2
+  url_launcher: ^6.3.1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - google_fonts/Roboto-Regular.ttf
+    - google_fonts/Roboto-Bold.ttf
