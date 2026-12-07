@@ -20,7 +20,7 @@ final _category = RegExp(
 );
 final _date = RegExp(r'\b(\d{1,2})/(\d{1,2})(?:/(\d{4}))?\b');
 final _money = RegExp(
-  r'\d+(?:[.,]\d+)*(?:\s*(?:triệu|trieu|nghìn|nghin|ngàn|ngan|k|vnđ|vnd|đồng|dong|đ))(?![A-Za-z0-9]|[ \t]+\d)',
+  r'\d+(?:[.,]\d+)*(?:\s*(?:triệu|trieu|nghìn|nghin|ngàn|ngan|k|vnđ|vnd|đồng|dong|đ))(?![A-Za-z0-9À-ỹĐđ]|[ \t]+\d)',
   caseSensitive: false,
 );
 final _price = RegExp(
