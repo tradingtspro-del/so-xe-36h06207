@@ -22,6 +22,10 @@ String money(int value) {
 
 String dateLabel(String date) => '${date.substring(8, 10)}/${date.substring(5, 7)}';
 
+String fuelBalanceStatus(int amount) => amount > 0
+    ? 'Dư định mức (tiết kiệm hơn định mức)'
+    : amount < 0 ? 'Đổ vượt định mức' : '';
+
 class ReportData {
   const ReportData(this.fuel, this.advance, this.repair, this.trips, {this.opening});
   final List<Row> fuel;
@@ -94,7 +98,8 @@ Future<void> sharePdf(String month, ReportData data, {String? endDate}) async {
     heading('IV. CÂN ĐỐI QUỸ TIỀN MẶT & ĐỐI CHIẾU TIỀN DẦU'),
     if (data.opening != null) line('Số dư đầu kỳ đã chọn chuyển sang', data.opening!),
     line('1. Quỹ tiền mặt (đầu kỳ + A - B - chi cố định)', data.cash, strong: true),
-    line('2. Đối chiếu tiền dầu (dầu chuyến - công ty CK)', data.fuelBalance, strong: true),
+    line('2. Đối chiếu tiền dầu (dầu chuyến - công ty CK)${data.fuelBalance == 0 ? '' : ' — ${fuelBalanceStatus(data.fuelBalance)}'}', data.fuelBalance, strong: true),
+    pw.Text('Chưa tính lượng dầu tồn trong bình đầu/cuối kỳ'),
     pw.SizedBox(height: 8),
     pw.Row(children: [
       for (final signature in [('TÀI XẾ', 'Lê Linh'), ('DUYỆT SỐ', 'Anh Hải')])

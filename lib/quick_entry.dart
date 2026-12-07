@@ -47,6 +47,21 @@ int? _parseMoney(String raw) {
   return parsed == null ? null : parsed * multiplier;
 }
 
+int? moneySuggestionFromNote(String note) {
+  if (RegExp(r'\d+(?:[.,]\d+)*').allMatches(note).length != 1) return null;
+  final matches = _money.allMatches(note).toList();
+  if (matches.length != 1) return null;
+  final raw = matches.single.group(0)!;
+  final numeric = RegExp(r'^\d+(?:[.,]\d+)*').firstMatch(raw)!.group(0)!;
+  final scaled = RegExp(r'(triệu|trieu|nghìn|nghin|ngàn|ngan|k)$', caseSensitive: false).hasMatch(raw);
+  final valid = scaled
+      ? RegExp(r'^\d+(?:[.,]\d{1,2})?$').hasMatch(numeric)
+      : RegExp(r'^(?:\d+|\d{1,3}(?:[.,]\d{3})+)$').hasMatch(numeric);
+  if (!valid) return null;
+  final amount = _parseMoney(raw);
+  return amount != null && amount > 0 ? amount : null;
+}
+
 String? _readDate(String source, String selectedMonth) {
   final matches = _date.allMatches(source);
   if (matches.isEmpty) return null;

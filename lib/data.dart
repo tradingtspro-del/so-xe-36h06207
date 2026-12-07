@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
@@ -18,6 +20,104 @@ int fuelCost(Row row) =>
 int sumRows(List<Row> rows, int Function(Row) value) =>
     rows.fold(0, (total, row) => total + value(row));
 
+const backupTables = <String, String>{
+  'fuel_fills': 'fuel',
+  'cash_advances': 'advance',
+  'maintenance_expenses': 'repair',
+  'route_templates': 'routes',
+  'trip_records': 'trips',
+  'period_balances': 'monthly_opening',
+};
+
+const _columns = <String, Set<String>>{
+  'fuel': {'id', 'date', 'note', 'price', 'amount', 'liters'},
+  'advance': {'id', 'date', 'note', 'amount'},
+  'repair': {'id', 'date', 'note', 'amount'},
+  'routes': {'id', 'name', 'km', 'meal', 'wash', 'other', 'ca', 'kd'},
+  'trips': {'id', 'date', 'name', 'km', 'price', 'meal', 'wash', 'other', 'ca', 'kd'},
+  'monthly_opening': {'month', 'amount', 'closed_at'},
+};
+
+Map<String, List<Row>> parseBackup(String contents) {
+  final decoded = jsonDecode(contents);
+  if (decoded is! Map || decoded['format'] != 'so-xe-36h06207' ||
+      decoded['version'] != 2) {
+    throw const FormatException('Tệp không phải bản sao lưu Sổ Xe phiên bản 2.');
+  }
+  final result = <String, List<Row>>{};
+  for (final entry in backupTables.entries) {
+    final oldKey = entry.value;
+    if (decoded.containsKey(entry.key) && decoded.containsKey(oldKey)) {
+      throw FormatException('Bảng ${entry.key} bị trùng.');
+    }
+    final source = decoded[entry.key] ?? decoded[oldKey];
+    if (source == null && oldKey == 'monthly_opening' &&
+        !decoded.containsKey(entry.key) && !decoded.containsKey(oldKey)) {
+      result[oldKey] = [];
+      continue;
+    }
+    if (source is! List) throw FormatException('Thiếu hoặc sai bảng ${entry.key}.');
+    final rows = <Row>[];
+    final identifiers = <Object>{};
+    for (final item in source) {
+      if (item is! Map || item.keys.any((key) => key is! String || !_columns[oldKey]!.contains(key))) {
+        throw FormatException('Cột không hợp lệ trong ${entry.key}.');
+      }
+      final row = Map<String, Object?>.from(item);
+      final optional = oldKey == 'fuel' ? {'liters'}
+          : oldKey == 'routes' ? {'km'}
+          : oldKey == 'monthly_opening' ? {'closed_at'} : <String>{};
+      for (final key in _columns[oldKey]!) {
+        final value = row[key];
+        if (value == null && optional.contains(key)) continue;
+        if (value == null) throw FormatException('Thiếu $key trong ${entry.key}.');
+        if (key == 'date' || key == 'month') {
+          final pattern = key == 'date' ? RegExp(r'^\d{4}-\d{2}-\d{2}$') : RegExp(r'^\d{4}-\d{2}$');
+          if (value is! String || !pattern.hasMatch(value)) throw FormatException('$key không hợp lệ.');
+          final fullDate = key == 'month' ? '$value-01' : value;
+          final parsed = DateTime.tryParse(fullDate);
+          if (parsed == null || parsed.toIso8601String().substring(0, 10) != fullDate) {
+            throw FormatException('$key không hợp lệ.');
+          }
+        } else if (key == 'name' || key == 'note' || key == 'closed_at') {
+          if (value is! String || (key == 'closed_at' && DateTime.tryParse(value) == null)) {
+            throw FormatException('$key không hợp lệ.');
+          }
+        } else if (key == 'liters') {
+          if (value is! num || !value.isFinite || value <= 0) throw const FormatException('Số lít không hợp lệ.');
+        } else if (value is! int || (key != 'amount' || oldKey != 'monthly_opening') && value < 0 ||
+            (key == 'id' && value == 0)) {
+          throw FormatException('$key không hợp lệ.');
+        }
+      }
+      final id = row[oldKey == 'monthly_opening' ? 'month' : 'id']!;
+      if (!identifiers.add(id)) throw FormatException('Bản ghi bị trùng trong ${entry.key}.');
+      rows.add(row);
+    }
+    result[oldKey] = rows;
+  }
+  final samples = decoded['sample_records'];
+  if (samples != null) {
+    if (samples is! List) throw const FormatException('Dấu dữ liệu mẫu không hợp lệ.');
+    final marks = <Row>[];
+    final seen = <String>{};
+    for (final item in samples) {
+      if (item is! Map || item.length != 2 || item['table_name'] is! String || item['row_id'] is! int) {
+        throw const FormatException('Dấu dữ liệu mẫu không hợp lệ.');
+      }
+      final table = item['table_name'] as String;
+      final id = item['row_id'] as int;
+      if (table == 'monthly_opening' || !result.containsKey(table) ||
+          !result[table]!.any((row) => row['id'] == id) || !seen.add('$table:$id')) {
+        throw const FormatException('Dấu dữ liệu mẫu không hợp lệ.');
+      }
+      marks.add({'table_name': table, 'row_id': id});
+    }
+    result['sample_records'] = marks;
+  }
+  return result;
+}
+
 class Store {
   Store._(this.db);
   final Database db;
@@ -25,7 +125,7 @@ class Store {
   static Future<Store> open() async {
     final db = await openDatabase(
       p.join(await getDatabasesPath(), 'so_xe_36h06207.db'),
-      version: 4,
+      version: 5,
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await db.execute('ALTER TABLE routes ADD COLUMN km INTEGER');
@@ -36,6 +136,10 @@ class Store {
         if (oldVersion < 4) {
           await db.execute('ALTER TABLE fuel ADD COLUMN liters REAL');
         }
+        if (oldVersion < 5) {
+          await db.execute('ALTER TABLE monthly_opening ADD COLUMN closed_at TEXT');
+          await db.execute('CREATE TABLE sample_records (table_name TEXT NOT NULL, row_id INTEGER NOT NULL, PRIMARY KEY (table_name, row_id))');
+        }
       },
       onCreate: (db, version) async {
         await db.execute('CREATE TABLE fuel (id INTEGER PRIMARY KEY, date TEXT NOT NULL, note TEXT NOT NULL, price INTEGER NOT NULL, amount INTEGER NOT NULL, liters REAL)');
@@ -43,9 +147,16 @@ class Store {
         await db.execute('CREATE TABLE repair (id INTEGER PRIMARY KEY, date TEXT NOT NULL, note TEXT NOT NULL, amount INTEGER NOT NULL)');
         await db.execute('CREATE TABLE routes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, meal INTEGER NOT NULL, wash INTEGER NOT NULL, other INTEGER NOT NULL, ca INTEGER NOT NULL, kd INTEGER NOT NULL, km INTEGER)');
         await db.execute('CREATE TABLE trips (id INTEGER PRIMARY KEY, date TEXT NOT NULL, name TEXT NOT NULL, km INTEGER NOT NULL, price INTEGER NOT NULL, meal INTEGER NOT NULL, wash INTEGER NOT NULL, other INTEGER NOT NULL, ca INTEGER NOT NULL, kd INTEGER NOT NULL)');
-        await db.execute('CREATE TABLE monthly_opening (month TEXT PRIMARY KEY, amount INTEGER NOT NULL)');
+        await db.execute('CREATE TABLE monthly_opening (month TEXT PRIMARY KEY, amount INTEGER NOT NULL, closed_at TEXT)');
+        await db.execute('CREATE TABLE sample_records (table_name TEXT NOT NULL, row_id INTEGER NOT NULL, PRIMARY KEY (table_name, row_id))');
         final batch = db.batch();
-        void add(String table, Row values) => batch.insert(table, values);
+        final sampleIds = <String, int>{};
+        void add(String table, Row values) {
+          final id = (sampleIds[table] ?? 0) + 1;
+          sampleIds[table] = id;
+          batch.insert(table, {'id': id, ...values});
+          batch.insert('sample_records', {'table_name': table, 'row_id': id});
+        }
         Row route(String name, int meal, int other, int ca, int kd) => {
               'name': name, 'meal': meal, 'wash': 200000,
               'other': other, 'ca': ca, 'kd': kd,
@@ -108,11 +219,16 @@ class Store {
     return rows.isEmpty ? null : number(rows.first, 'amount');
   }
 
+  Future<String?> openingClosedAt(String month) async {
+    final rows = await db.query('monthly_opening', columns: ['closed_at'], where: 'month = ?', whereArgs: [month]);
+    return rows.isEmpty ? null : rows.first['closed_at'] as String?;
+  }
+
   Future<void> setOpeningBalance(String month, int? amount) async {
     if (amount == null) {
       await db.delete('monthly_opening', where: 'month = ?', whereArgs: [month]);
     } else {
-      await db.insert('monthly_opening', {'month': month, 'amount': amount},
+      await db.insert('monthly_opening', {'month': month, 'amount': amount, 'closed_at': DateTime.now().toUtc().toIso8601String()},
           conflictAlgorithm: ConflictAlgorithm.replace);
     }
   }
@@ -127,13 +243,54 @@ class Store {
     if (id == null) {
       await db.insert(table, row);
     } else {
-      await db.update(table, row, where: 'id = ?', whereArgs: [id]);
+      await db.transaction((txn) async {
+        await txn.update(table, row, where: 'id = ?', whereArgs: [id]);
+        await txn.delete('sample_records', where: 'table_name = ? AND row_id = ?', whereArgs: [table, id]);
+      });
     }
   }
 
   Future<void> remove(String table, int id) async {
-    await db.delete(table, where: 'id = ?', whereArgs: [id]);
+    await db.transaction((txn) async {
+      await txn.delete(table, where: 'id = ?', whereArgs: [id]);
+      await txn.delete('sample_records', where: 'table_name = ? AND row_id = ?', whereArgs: [table, id]);
+    });
   }
+
+  Future<bool> hasSimilar(String table, Row row) async {
+    final isTrip = table == 'trips';
+    final rows = await db.query(table, columns: ['id'],
+        where: isTrip ? 'date = ? AND name = ?' : 'date = ? AND amount = ?',
+        whereArgs: isTrip ? [row['date'], row['name']] : [row['date'], row['amount']], limit: 1);
+    return rows.isNotEmpty;
+  }
+
+  Future<int> clearSampleData() => db.transaction((txn) async {
+    final records = await txn.query('sample_records');
+    var count = 0;
+    for (final record in records) {
+      final table = record['table_name'] as String;
+      if (!_columns.containsKey(table) || table == 'monthly_opening') {
+        throw StateError('Dấu dữ liệu mẫu không hợp lệ.');
+      }
+      count += await txn.delete(table, where: 'id = ?', whereArgs: [record['row_id']]);
+    }
+    await txn.delete('sample_records');
+    return count;
+  });
+
+  Future<void> restore(Map<String, List<Row>> tables) => db.transaction((txn) async {
+    await txn.delete('sample_records');
+    for (final table in backupTables.values) {
+      await txn.delete(table);
+      for (final row in tables[table]!) {
+        await txn.insert(table, row, conflictAlgorithm: ConflictAlgorithm.abort);
+      }
+    }
+    for (final row in tables['sample_records'] ?? <Row>[]) {
+      await txn.insert('sample_records', row, conflictAlgorithm: ConflictAlgorithm.abort);
+    }
+  });
 
   Future<Row> backup() async => {
         'format': 'so-xe-36h06207',
@@ -141,5 +298,6 @@ class Store {
         'exported_at': DateTime.now().toIso8601String(),
         for (final table in ['fuel', 'advance', 'repair', 'trips', 'routes', 'monthly_opening'])
           table: await db.query(table, orderBy: table == 'monthly_opening' ? 'month' : 'id'),
+        'sample_records': await db.query('sample_records'),
       };
 }

@@ -43,6 +43,25 @@ void main() {
     expect(item.values['amount'], 200000);
   });
 
+  test('nhận diện số tiền ứng dù ghi chú có thêm ngày và nội dung khác', () {
+    final item = suggestQuickEntries(
+      'Ứng 5 triệu, ngày 02/12/2026 đổ 5.4C',
+      '2026-12',
+    ).single;
+    expect(item.table, 'advance');
+    expect(item.values['amount'], 5000000);
+  });
+
+  test('chỉ gợi ý tiền từ ghi chú khi có đúng một số tiền rõ ràng', () {
+    expect(moneySuggestionFromNote('Ứng 5 triệu'), 5000000);
+    expect(moneySuggestionFromNote('Ứng 5 triệu ngày 02/12/2026'), isNull);
+    expect(moneySuggestionFromNote('Ứng 1 triệu 2'), isNull);
+    expect(moneySuggestionFromNote('Ứng 5'), isNull);
+    expect(moneySuggestionFromNote('Ứng 0 đồng'), isNull);
+    expect(moneySuggestionFromNote('Ứng 1.234 triệu'), isNull);
+    expect(moneySuggestionFromNote('Ứng 1,5 triệu'), 1500000);
+  });
+
   test('không lấy một phần của cách viết số còn mơ hồ', () {
     final amount = suggestQuickEntries('ứng 1 triệu 2', '2026-11').single;
     expect(amount.values['amount'], isNull);
