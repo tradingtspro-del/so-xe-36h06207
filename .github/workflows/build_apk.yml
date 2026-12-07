@@ -46,7 +46,7 @@ jobs:
           activity.write_text(re.sub(r'^package .+$', 'package com.haioanh.truck36h06207', activity.read_text(), count=1, flags=re.MULTILINE))
           PY
       - name: Biên dịch APK
-        run: flutter pub get && flutter build apk --release
+        run: flutter pub get && flutter test test/quick_entry_test.dart test/period_test.dart test/report_test.dart && flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
           name: SoXe-36H06207-APK

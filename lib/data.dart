@@ -1,6 +1,8 @@
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'period.dart';
+
 typedef Row = Map<String, Object?>;
 
 int number(Row row, String key) => (row[key] as num?)?.toInt() ?? 0;
@@ -23,13 +25,25 @@ class Store {
   static Future<Store> open() async {
     final db = await openDatabase(
       p.join(await getDatabasesPath(), 'so_xe_36h06207.db'),
-      version: 1,
+      version: 4,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute('ALTER TABLE routes ADD COLUMN km INTEGER');
+        }
+        if (oldVersion < 3) {
+          await db.execute('CREATE TABLE monthly_opening (month TEXT PRIMARY KEY, amount INTEGER NOT NULL)');
+        }
+        if (oldVersion < 4) {
+          await db.execute('ALTER TABLE fuel ADD COLUMN liters REAL');
+        }
+      },
       onCreate: (db, version) async {
-        await db.execute('CREATE TABLE fuel (id INTEGER PRIMARY KEY, date TEXT NOT NULL, note TEXT NOT NULL, price INTEGER NOT NULL, amount INTEGER NOT NULL)');
+        await db.execute('CREATE TABLE fuel (id INTEGER PRIMARY KEY, date TEXT NOT NULL, note TEXT NOT NULL, price INTEGER NOT NULL, amount INTEGER NOT NULL, liters REAL)');
         await db.execute('CREATE TABLE advance (id INTEGER PRIMARY KEY, date TEXT NOT NULL, note TEXT NOT NULL, amount INTEGER NOT NULL)');
         await db.execute('CREATE TABLE repair (id INTEGER PRIMARY KEY, date TEXT NOT NULL, note TEXT NOT NULL, amount INTEGER NOT NULL)');
-        await db.execute('CREATE TABLE routes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, meal INTEGER NOT NULL, wash INTEGER NOT NULL, other INTEGER NOT NULL, ca INTEGER NOT NULL, kd INTEGER NOT NULL)');
+        await db.execute('CREATE TABLE routes (id INTEGER PRIMARY KEY, name TEXT NOT NULL, meal INTEGER NOT NULL, wash INTEGER NOT NULL, other INTEGER NOT NULL, ca INTEGER NOT NULL, kd INTEGER NOT NULL, km INTEGER)');
         await db.execute('CREATE TABLE trips (id INTEGER PRIMARY KEY, date TEXT NOT NULL, name TEXT NOT NULL, km INTEGER NOT NULL, price INTEGER NOT NULL, meal INTEGER NOT NULL, wash INTEGER NOT NULL, other INTEGER NOT NULL, ca INTEGER NOT NULL, kd INTEGER NOT NULL)');
+        await db.execute('CREATE TABLE monthly_opening (month TEXT PRIMARY KEY, amount INTEGER NOT NULL)');
         final batch = db.batch();
         void add(String table, Row values) => batch.insert(table, values);
         Row route(String name, int meal, int other, int ca, int kd) => {
@@ -82,13 +96,26 @@ class Store {
     return Store._(db);
   }
 
-  Future<List<Row>> month(String table, String month) =>
-      db.query(table, where: 'date >= ? AND date < ?', whereArgs: [
-        '$month-01',
-        month == '2026-12' ? '2027-01-01' : '${month.substring(0, 4)}-${(int.parse(month.substring(5)) + 1).toString().padLeft(2, '0')}-01',
-      ], orderBy: 'date, id');
+  Future<List<Row>> month(String table, String month) {
+    return db.query(table, where: 'date >= ? AND date < ?',
+        whereArgs: ['$month-01', nextMonthStart(month)], orderBy: 'date, id');
+  }
 
   Future<List<Row>> routes() => db.query('routes', orderBy: 'name, id');
+
+  Future<int?> openingBalance(String month) async {
+    final rows = await db.query('monthly_opening', where: 'month = ?', whereArgs: [month]);
+    return rows.isEmpty ? null : number(rows.first, 'amount');
+  }
+
+  Future<void> setOpeningBalance(String month, int? amount) async {
+    if (amount == null) {
+      await db.delete('monthly_opening', where: 'month = ?', whereArgs: [month]);
+    } else {
+      await db.insert('monthly_opening', {'month': month, 'amount': amount},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+  }
 
   Future<int?> previousPrice(String date) async {
     final rows = await db.query('fuel', columns: ['price'], where: 'date < ?',
@@ -110,9 +137,9 @@ class Store {
 
   Future<Row> backup() async => {
         'format': 'so-xe-36h06207',
-        'version': 1,
+        'version': 2,
         'exported_at': DateTime.now().toIso8601String(),
-        for (final table in ['fuel', 'advance', 'repair', 'trips', 'routes'])
-          table: await db.query(table, orderBy: 'id'),
+        for (final table in ['fuel', 'advance', 'repair', 'trips', 'routes', 'monthly_opening'])
+          table: await db.query(table, orderBy: table == 'monthly_opening' ? 'month' : 'id'),
       };
 }

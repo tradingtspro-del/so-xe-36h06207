@@ -4,6 +4,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'data.dart' hide Row;
 import 'data.dart' as storage show Row;
+import 'quick_entry.dart';
 import 'report.dart';
 
 void main() {
@@ -44,7 +45,7 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  String month = '2026-11';
+  late String month;
   int tab = 0;
   ReportData? data;
   String? loadError;
@@ -54,7 +55,29 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    final now = DateTime.now();
+    month = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}';
     load();
+  }
+
+  void selectMonth(DateTime value) {
+    setState(() {
+      month = '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}';
+      data = null;
+      loadError = null;
+    });
+    load();
+  }
+
+  Future<void> chooseMonth() async {
+    final value = await showDatePicker(
+      context: context,
+      initialDate: DateTime.parse('$month-01'),
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100, 12, 31),
+      helpText: 'Chọn ngày bất kỳ trong tháng báo cáo',
+    );
+    if (value != null) selectMonth(value);
   }
 
   void error(Object e) {
@@ -63,18 +86,20 @@ class _HomeState extends State<Home> {
 
   Future<void> load() async {
     final generation = ++loadGeneration;
+    final targetMonth = month;
     try {
       final values = await Future.wait([
-        widget.store.month('fuel', month),
-        widget.store.month('advance', month),
-        widget.store.month('repair', month),
-        widget.store.month('trips', month),
+        widget.store.month('fuel', targetMonth),
+        widget.store.month('advance', targetMonth),
+        widget.store.month('repair', targetMonth),
+        widget.store.month('trips', targetMonth),
         widget.store.routes(),
       ]);
+      final opening = await widget.store.openingBalance(targetMonth);
       if (!mounted || generation != loadGeneration) return;
       setState(() {
         loadError = null;
-        data = ReportData(values[0], values[1], values[2], values[3]);
+        data = ReportData(values[0], values[1], values[2], values[3], opening: opening);
         routes = values[4];
       });
     } catch (e) {
@@ -83,6 +108,58 @@ class _HomeState extends State<Home> {
       }
       error(e);
     }
+  }
+
+  Future<void> carryPreviousBalance() async {
+    final targetMonth = month;
+    final start = DateTime.parse('$targetMonth-01');
+    final previous = DateTime(start.year, start.month - 1);
+    final previousMonth = '${previous.year.toString().padLeft(4, '0')}-${previous.month.toString().padLeft(2, '0')}';
+    await runAction(() async {
+      final values = await Future.wait([
+        widget.store.month('fuel', previousMonth),
+        widget.store.month('advance', previousMonth),
+        widget.store.month('repair', previousMonth),
+        widget.store.month('trips', previousMonth),
+      ]);
+      final opening = await widget.store.openingBalance(previousMonth);
+      if (!mounted || month != targetMonth) return;
+      final balance = ReportData(values[0], values[1], values[2], values[3], opening: opening).cash;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Chuyển số dư tháng trước?'),
+          content: Text('Quỹ tiền mặt tháng $previousMonth là ${money(balance)}. '
+              'Dùng số này làm số dư đầu tháng $targetMonth? Đây là bản chốt; '
+              'nếu sửa tháng trước, hãy chọn chuyển lại để cập nhật.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Chuyển số dư')),
+          ],
+        ),
+      );
+      if (confirmed == true && mounted && month == targetMonth) {
+        await widget.store.setOpeningBalance(targetMonth, balance);
+        await load();
+      }
+    });
+  }
+
+  Future<void> exportUntilDate(ReportData d) async {
+    final first = DateTime.parse('$month-01');
+    final last = DateTime(first.year, first.month + 1, 0);
+    final now = DateTime.now();
+    final initial = now.isBefore(first) || now.isAfter(last) ? last : now;
+    final chosen = await showDatePicker(
+      context: context, initialDate: initial, firstDate: first, lastDate: last,
+      helpText: 'Báo cáo đến ngày',
+    );
+    if (chosen == null) return;
+    final end = '${chosen.year.toString().padLeft(4, '0')}-${chosen.month.toString().padLeft(2, '0')}-${chosen.day.toString().padLeft(2, '0')}';
+    List<storage.Row> until(List<storage.Row> rows) =>
+        rows.where((row) => text(row, 'date').compareTo(end) <= 0).toList();
+    final filtered = ReportData(until(d.fuel), until(d.advance), until(d.repair), until(d.trips), opening: d.opening);
+    await runAction(() => sharePdf(month, filtered, endDate: end));
   }
 
   Future<void> runAction(Future<void> Function() action) async {
@@ -128,10 +205,10 @@ class _HomeState extends State<Home> {
                 ? text(row, 'name')
                 : '${dateLabel(text(row, 'date'))} ${text(row, 'note')}'),
             subtitle: Text(switch (table) {
-              'fuel' => '${money(number(row, 'amount'))} • ${money(number(row, 'price'))}/lít',
+              'fuel' => '${money(number(row, 'amount'))} • ${money(number(row, 'price'))}/lít${row['liters'] == null ? '' : ' • ${text(row, 'liters')} lít'}',
               'advance' || 'repair' => money(number(row, 'amount')),
               'trips' => '${dateLabel(text(row, 'date'))} • ${number(row, 'km')} km • Dầu ${money(fuelCost(row))} • Cố định ${money(fixedCost(row))}\nTổng ${money(fuelCost(row) + fixedCost(row))}',
-              _ => 'Ăn ${money(number(row, 'meal'))} • Rửa ${money(number(row, 'wash'))} • Khác ${money(number(row, 'other'))}\n${number(row, 'ca')} CA • ${number(row, 'kd')} KD • Tổng ${money(fixedCost(row))}',
+              _ => '${row['km'] == null ? 'Chưa lưu km' : '${number(row, 'km')} km'} • Ăn ${money(number(row, 'meal'))} • Rửa ${money(number(row, 'wash'))} • Khác ${money(number(row, 'other'))}\n${number(row, 'ca')} CA • ${number(row, 'kd')} KD • Tổng ${money(fixedCost(row))}',
             }),
             onTap: () => edit(table, row),
             trailing: IconButton(icon: const Icon(Icons.delete_outline), tooltip: 'Xóa', onPressed: () => remove(table, row)),
@@ -152,6 +229,15 @@ class _HomeState extends State<Home> {
         const Card(child: Padding(padding: EdgeInsets.all(16), child: Text(
           'Công ty TNHH Vận tải Hải Oanh\nXe: 36H-062.07  •  Tài xế: Lê Linh\nDuyệt số: Anh Hải',
         ))),
+        FilledButton.icon(
+          onPressed: () async {
+            await Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => QuickEntryPage(store: widget.store, month: month, routes: routes),
+            ));
+            if (mounted) await load();
+          },
+          icon: const Icon(Icons.edit_note), label: const Text('Nhập nhanh bằng chữ'),
+        ),
         section('I. Dầu & ứng', Column(children: [
           summary('Công ty chuyển khoản cây xăng', d.companyFuel),
           summary('Tiền mặt ứng đi đường (A)', d.a),
@@ -163,11 +249,22 @@ class _HomeState extends State<Home> {
           summary('Tổng chuyến (C)', d.c),
         ])),
         section('IV. Đối chiếu', Column(children: [
-          summary('1. Quỹ tiền mặt (A - B - chi cố định)', d.cash),
+          if (d.opening != null) summary('Số dư đầu kỳ đã chuyển', d.opening!),
+          summary('1. Quỹ tiền mặt (đầu kỳ + A - B - chi cố định)', d.cash),
           summary('2. Đối chiếu tiền dầu', d.fuelBalance),
+          TextButton(onPressed: carryPreviousBalance, child: const Text('Chọn chuyển số dư tháng trước')),
+          if (d.opening != null) TextButton(
+            onPressed: () => runAction(() async {
+              await widget.store.setOpeningBalance(month, null);
+              await load();
+            }),
+            child: const Text('Không chuyển số dư vào tháng này'),
+          ),
         ])),
         FilledButton.icon(onPressed: () => runAction(() => sharePdf(month, d)),
-            icon: const Icon(Icons.picture_as_pdf), label: const Text('Xuất PDF A4 & chia sẻ Zalo')),
+            icon: const Icon(Icons.picture_as_pdf), label: const Text('Xuất PDF cả tháng & chia sẻ')),
+        OutlinedButton.icon(onPressed: () => exportUntilDate(d),
+            icon: const Icon(Icons.event), label: const Text('Xuất PDF đến ngày chọn')),
         OutlinedButton.icon(onPressed: () => runAction(() => shareBackup(widget.store)),
             icon: const Icon(Icons.backup), label: const Text('Sao lưu JSON')),
         OutlinedButton.icon(onPressed: () => runAction(() async {
@@ -187,21 +284,10 @@ class _HomeState extends State<Home> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Sổ Xe 36H-062.07'),
-        actions: [DropdownButton<String>(
-          value: month,
-          underline: const SizedBox.shrink(),
-          items: const [
-            DropdownMenuItem(value: '2026-10', child: Text('10/2026')),
-            DropdownMenuItem(value: '2026-11', child: Text('11/2026')),
-            DropdownMenuItem(value: '2026-12', child: Text('12/2026')),
-          ],
-          onChanged: (value) {
-            if (value != null) {
-              setState(() { month = value; data = null; loadError = null; });
-              load();
-            }
-          },
-        ), const SizedBox(width: 8)],
+        actions: [TextButton(
+          onPressed: chooseMonth,
+          child: Text('${month.substring(5, 7)}/${month.substring(0, 4)}'),
+        )],
       ),
       body: d == null ? Center(child: loadError == null
           ? const CircularProgressIndicator()
@@ -218,7 +304,7 @@ class _HomeState extends State<Home> {
           ]),
           2 => section('II. Sửa chữa và chi phí khác (B)', recordList('repair', d.repair)),
           3 => section('III. Chuyến xe (C)', recordList('trips', d.trips)),
-          _ => section('Tuyến mẫu', recordList('routes', routes)),
+          _ => section('Chi phí cố định / tuyến mẫu', recordList('routes', routes)),
         }],
       ),
       bottomNavigationBar: NavigationBar(
@@ -236,13 +322,119 @@ class _HomeState extends State<Home> {
   }
 }
 
+class QuickEntryPage extends StatefulWidget {
+  const QuickEntryPage({super.key, required this.store, required this.month, required this.routes});
+  final Store store;
+  final String month;
+  final List<storage.Row> routes;
+
+  @override
+  State<QuickEntryPage> createState() => _QuickEntryPageState();
+}
+
+class _QuickEntryPageState extends State<QuickEntryPage> {
+  final input = TextEditingController();
+  List<QuickEntrySuggestion> suggestions = [];
+  final saved = <int>{};
+  bool analyzed = false;
+  bool hasSaved = false;
+
+  @override
+  void dispose() {
+    input.dispose();
+    super.dispose();
+  }
+
+  void analyze() {
+    setState(() {
+      suggestions = suggestQuickEntries(input.text, widget.month);
+      saved.clear();
+      analyzed = true;
+    });
+  }
+
+  String label(String table) => switch (table) {
+    'fuel' => 'Tiền dầu công ty trả',
+    'advance' => 'Tiền ứng đi đường',
+    'repair' => 'Sửa chữa / chi phí khác',
+    _ => 'Chuyến vận chuyển',
+  };
+
+  Future<void> review(int index) async {
+    final suggestion = suggestions[index];
+    final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
+      builder: (_) => EntryPage(
+        store: widget.store,
+        table: suggestion.table,
+        month: widget.month,
+        routes: widget.routes,
+        suggestion: suggestion,
+      ),
+    ));
+    if (changed == true && mounted) setState(() {
+      saved.add(index);
+      hasSaved = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Nhập nhanh bằng chữ')),
+    body: ListView(padding: const EdgeInsets.all(16), children: [
+      const Text('Nhập các khoản bằng chữ. Ứng dụng chỉ gợi ý; anh cần kiểm tra và lưu từng khoản.'),
+      const SizedBox(height: 12),
+      TextField(
+        controller: input,
+        minLines: 4,
+        maxLines: 8,
+        onChanged: (_) => setState(() {
+          analyzed = false;
+          suggestions = [];
+          saved.clear();
+        }),
+        decoration: const InputDecoration(
+          border: OutlineInputBorder(),
+          labelText: 'Nội dung ghi chép',
+          hintText: 'Ví dụ: 11/11 bơm dầu 20 lít giá 21k hết 420k, vá lốp 200k, ứng 5 triệu',
+        ),
+      ),
+      const SizedBox(height: 12),
+      FilledButton(onPressed: input.text.trim().isEmpty ? null : analyze, child: const Text('Phân tích để kiểm tra')),
+      if (analyzed && suggestions.isEmpty)
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 16),
+          child: Text('Chưa nhận diện được khoản nào. Hãy nhập rõ loại khoản hoặc dùng mục nhập thông thường.'),
+        ),
+      if (analyzed && suggestions.isNotEmpty) ...[
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Text('Hãy đối chiếu toàn bộ câu gốc: phần mềm có thể bỏ sót hoặc hiểu sai. Mỗi khoản cần mở và xác nhận riêng.'),
+        ),
+        for (var i = 0; i < suggestions.length; i++)
+          Card(child: ListTile(
+            title: Text(label(suggestions[i].table)),
+            subtitle: Text('${suggestions[i].source}\n${suggestions[i].warnings.join('\n')}'),
+            isThreeLine: true,
+            trailing: saved.contains(i)
+                ? const Icon(Icons.check_circle, color: Colors.green)
+                : const Icon(Icons.chevron_right),
+            onTap: saved.contains(i) ? null : () => review(i),
+          )),
+      ],
+      if (hasSaved)
+        const Text('Đã có khoản được lưu từ trang này. Phân tích lại có thể tạo khoản trùng; hãy kiểm tra sổ.'),
+    ]),
+  );
+}
+
 class EntryPage extends StatefulWidget {
-  const EntryPage({super.key, required this.store, required this.table, required this.month, required this.routes, this.row});
+  const EntryPage({super.key, required this.store, required this.table, required this.month, required this.routes, this.row, this.suggestion});
   final Store store;
   final String table;
   final String month;
   final List<storage.Row> routes;
   final storage.Row? row;
+  final QuickEntrySuggestion? suggestion;
   @override
   State<EntryPage> createState() => _EntryPageState();
 }
@@ -256,6 +448,7 @@ class _EntryPageState extends State<EntryPage> {
   bool loadingPrice = false;
   int priceRequest = 0;
   String priceHint = '';
+  bool confirmedSuggestion = false;
 
   bool get trip => widget.table == 'trips';
   bool get route => widget.table == 'routes';
@@ -265,14 +458,17 @@ class _EntryPageState extends State<EntryPage> {
   @override
   void initState() {
     super.initState();
-    date = widget.row == null ? '${widget.month}-01' : text(widget.row!, 'date');
-    for (final key in ['name', 'note', 'amount', 'price', 'km', 'meal', 'wash', 'other', 'ca', 'kd']) {
-      final value = widget.row?[key];
+    final now = DateTime.now();
+    final today = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    date = widget.row != null ? text(widget.row!, 'date')
+        : widget.suggestion?.date ?? (today.startsWith(widget.month) ? today : '${widget.month}-01');
+    for (final key in ['name', 'note', 'amount', 'price', 'liters', 'km', 'meal', 'wash', 'other', 'ca', 'kd']) {
+      final value = widget.row?[key] ?? widget.suggestion?.values[key];
       controllers[key] = TextEditingController(
         text: value?.toString() ?? (key == 'wash' && costs ? '200000' : ''),
       );
     }
-    if (trip && widget.row == null) updatePrice();
+    if (trip && widget.row == null && widget.suggestion?.values['price'] == null) updatePrice();
   }
 
   @override
@@ -302,7 +498,7 @@ class _EntryPageState extends State<EntryPage> {
   Future<void> chooseDate() async {
     final value = await showDatePicker(
       context: context, initialDate: DateTime.parse(date),
-      firstDate: DateTime(2026, 10, 1), lastDate: DateTime(2026, 12, 31),
+      firstDate: DateTime(2000), lastDate: DateTime(2100, 12, 31),
     );
     if (value != null) {
       final next = value.toIso8601String().substring(0, 10);
@@ -319,15 +515,24 @@ class _EntryPageState extends State<EntryPage> {
           controller: controllers[key],
           decoration: InputDecoration(labelText: label, border: const OutlineInputBorder()),
           readOnly: key == 'price' && trip && loadingPrice,
-          keyboardType: numeric ? TextInputType.number : TextInputType.text,
+          keyboardType: numeric
+              ? TextInputType.numberWithOptions(decimal: key == 'liters')
+              : TextInputType.text,
+          textInputAction: TextInputAction.next,
+          onFieldSubmitted: (_) => FocusScope.of(context).nextFocus(),
+          onChanged: trip ? (_) => setState(() {}) : null,
           validator: (value) {
             final s = value?.trim() ?? '';
             if (!required && s.isEmpty) return null;
             if (s.isEmpty) return 'Vui lòng nhập $label';
             if (numeric) {
+              if (key == 'liters') {
+                final n = double.tryParse(s.replaceAll(',', '.'));
+                if (n == null || !n.isFinite || n <= 0) return 'Nhập số lít lớn hơn 0';
+                return null;
+              }
               final n = int.tryParse(s);
               if (n == null || n < 0 || (positive && n == 0)) return positive ? 'Nhập số nguyên lớn hơn 0' : 'Nhập số nguyên không âm';
-              if (key == 'wash' && n != 200000) return 'Rửa xe là 200.000 đ/chuyến';
             }
             return null;
           },
@@ -336,18 +541,25 @@ class _EntryPageState extends State<EntryPage> {
 
   Future<void> save() async {
     if (loadingPrice || saving || !form.currentState!.validate()) return;
+    if (widget.suggestion != null && !confirmedSuggestion) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Hãy xác nhận ngày và thông tin trước khi lưu.')));
+      return;
+    }
     setState(() => saving = true);
     final values = <String, Object?>{};
     if (!route) values['date'] = date;
     final keys = switch (widget.table) {
-      'fuel' => ['note', 'price', 'amount'],
+      'fuel' => ['note', 'price', 'liters', 'amount'],
       'advance' || 'repair' => ['note', 'amount'],
       'trips' => ['name', 'km', 'price', 'meal', 'wash', 'other', 'ca', 'kd'],
-      _ => ['name', 'meal', 'wash', 'other', 'ca', 'kd'],
+      _ => ['name', 'km', 'meal', 'wash', 'other', 'ca', 'kd'],
     };
     for (final key in keys) {
       final value = controllers[key]!.text.trim();
-      values[key] = key == 'name' || key == 'note' ? value : int.parse(value);
+      values[key] = key == 'name' || key == 'note' ? value
+          : (key == 'km' && route || key == 'liters') && value.isEmpty ? null
+          : key == 'liters' ? double.parse(value.replaceAll(',', '.'))
+          : int.parse(value);
     }
     try {
       await widget.store.save(widget.table, values, widget.row == null ? null : number(widget.row!, 'id'));
@@ -374,7 +586,28 @@ class _EntryPageState extends State<EntryPage> {
       for (final key in ['name', 'meal', 'wash', 'other', 'ca', 'kd']) {
         controllers[key]!.text = text(row, key);
       }
+      controllers['km']!.text = text(row, 'km');
     });
+  }
+
+  Widget tripEstimate() {
+    final values = <String, Object?>{};
+    for (final key in ['km', 'price', 'meal', 'wash', 'other', 'ca', 'kd']) {
+      final value = int.tryParse(controllers[key]!.text.trim());
+      if (value == null || value < 0 || ((key == 'km' || key == 'price') && value == 0)) {
+        return const Text('Nhập đủ km, giá dầu và chi phí để xem tổng chuyến.');
+      }
+      values[key] = value;
+    }
+    return Card(child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Tiền dầu định mức: ${money(fuelCost(values))}'),
+        Text('Chi phí cố định: ${money(fixedCost(values))}'),
+        Text('Tổng chuyến: ${money(fuelCost(values) + fixedCost(values))}',
+            style: const TextStyle(fontWeight: FontWeight.bold)),
+      ]),
+    ));
   }
 
   @override
@@ -410,7 +643,9 @@ class _EntryPageState extends State<EntryPage> {
         if (costs) field('name', 'Tên tuyến'),
         if (!costs) field('note', 'Ghi chú', required: widget.table == 'repair'),
         if (trip) field('km', 'Tổng km', numeric: true, positive: true),
+        if (route) field('km', 'Km thường dùng (không bắt buộc)', numeric: true, positive: true, required: false),
         if (fuel || trip) field('price', 'Đơn giá dầu (đ/lít)', numeric: true, positive: true),
+        if (fuel) field('liters', 'Số lít thực đổ (không bắt buộc)', numeric: true, required: false),
         if (trip && priceHint.isNotEmpty) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(priceHint)),
         if (!costs) field('amount', 'Thành tiền (đ)', numeric: true, positive: true),
         if (costs) ...[
@@ -420,9 +655,19 @@ class _EntryPageState extends State<EntryPage> {
           field('ca', 'Số trạm CA (200.000 đ/trạm)', numeric: true),
           field('kd', 'Số trạm KD (50.000 đ/trạm)', numeric: true),
         ],
+        if (trip) tripEstimate(),
         if (widget.table == 'repair') const Padding(
           padding: EdgeInsets.only(bottom: 12),
           child: Text('Chỉ ghi sửa chữa, phụ tùng, bơm mỡ/tẩy xe, cơm trại; không ghi tiền đổ dầu.'),
+        ),
+        if (widget.suggestion != null) CheckboxListTile(
+          value: confirmedSuggestion,
+          onChanged: (value) => setState(() => confirmedSuggestion = value ?? false),
+          title: Text(fuel
+              ? 'Tôi đã kiểm tra ngày, số tiền và xác nhận công ty trả tiền dầu'
+              : 'Tôi đã kiểm tra ngày và thông tin của khoản này'),
+          controlAffinity: ListTileControlAffinity.leading,
+          contentPadding: EdgeInsets.zero,
         ),
         FilledButton(onPressed: saving || loadingPrice ? null : save, child: const Text('Lưu')),
       ])),
