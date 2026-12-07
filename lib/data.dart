@@ -20,6 +20,52 @@ int fuelCost(Row row) =>
 int sumRows(List<Row> rows, int Function(Row) value) =>
     rows.fold(0, (total, row) => total + value(row));
 
+List<(String, Row)> sampleData() {
+  final records = <(String, Row)>[];
+  final ids = <String, int>{};
+  void add(String table, Row values) {
+    final id = (ids[table] ?? 0) + 1;
+    ids[table] = id;
+    records.add((table, {'id': id, ...values}));
+  }
+  Row route(String name, int meal, int other, int ca, int kd) => {
+    'name': name, 'meal': meal, 'wash': 200000, 'other': other, 'ca': ca, 'kd': kd,
+  };
+  final routes = [
+    route('Lộc Nam Tiến → Trại Nguyễn Văn - Quảng Ngãi', 1200000, 150000, 13, 2),
+    route('Lộc Nam Tiến ⇄ Lê Văn Mạnh', 200000, 0, 4, 1),
+    route('Lộc Nam Tiến → Vương Trung Chiến → Lộc Nam Tiến', 200000, 0, 4, 1),
+    route('Đăk Ơ → Vũ Văn Hoà → Trại Lộc Nam Tiến', 200000, 0, 0, 1),
+  ];
+  for (final row in routes) { add('routes', {...row, 'km': null}); }
+  for (final row in [
+    {'date': '2026-11-05', 'note': 'CN PLX Đắk Nông CH 85', 'price': 29440, 'amount': 7560104},
+    {'date': '2026-11-13', 'note': '', 'price': 27350, 'amount': 6583282},
+    {'date': '2026-11-17', 'note': '', 'price': 26820, 'amount': 7450000},
+    {'date': '2026-11-19', 'note': '', 'price': 26340, 'amount': 7360000},
+  ]) { add('fuel', {...row, 'liters': null}); }
+  for (final date in ['2026-11-05', '2026-11-13', '2026-11-19']) {
+    add('advance', {'date': date, 'note': '', 'amount': 5000000});
+  }
+  for (final row in [
+    {'date': '2026-11-01', 'note': 'Dây cáp lock cửa', 'amount': 300000},
+    {'date': '2026-11-06', 'note': 'Khiển ben không dây', 'amount': 1000000},
+    {'date': '2026-11-06', 'note': 'Bơm mỡ & tẩy xe', 'amount': 500000},
+    {'date': '2026-11-06', 'note': 'Cơm trại tháng 11', 'amount': 1000000},
+  ]) { add('repair', row); }
+  void trip(String date, String name, int km, int price, Row costs) {
+    add('trips', {...costs, 'date': date, 'name': name, 'km': km, 'price': price});
+  }
+  trip('2026-11-02', text(routes[1], 'name'), 340, 30840, routes[1]);
+  trip('2026-11-05', 'Lộc Nam Tiến → Trại Lê Văn Mạnh → Đăk Ơ', 250, 30840, routes[1]);
+  trip('2026-11-07', text(routes[3], 'name'), 293, 29260, routes[3]);
+  trip('2026-11-09', 'Lộc Nam Tiến → Lê Văn Mạnh → Trại Lộc Nam Tiến', 343, 29440, routes[1]);
+  trip('2026-11-13', text(routes[2], 'name'), 422, 29440, routes[2]);
+  trip('2026-11-16', text(routes[0], 'name'), 980, 27350, routes[0]);
+  trip('2026-11-19', 'Lộc Nam Tiến → Trại Nguyễn Văn Quảng Ngãi → Trại Đăk Ơ', 1110, 26820, routes[0]);
+  return records;
+}
+
 const backupTables = <String, String>{
   'fuel_fills': 'fuel',
   'cash_advances': 'advance',
@@ -37,6 +83,9 @@ const _columns = <String, Set<String>>{
   'trips': {'id', 'date', 'name', 'km', 'price', 'meal', 'wash', 'other', 'ca', 'kd'},
   'monthly_opening': {'month', 'amount', 'closed_at'},
 };
+
+bool matchesSample(String table, Row row, Row sample) =>
+    _columns[table]!.every((key) => row[key] == sample[key]);
 
 Map<String, List<Row>> parseBackup(String contents) {
   final decoded = jsonDecode(contents);
@@ -150,57 +199,10 @@ class Store {
         await db.execute('CREATE TABLE monthly_opening (month TEXT PRIMARY KEY, amount INTEGER NOT NULL, closed_at TEXT)');
         await db.execute('CREATE TABLE sample_records (table_name TEXT NOT NULL, row_id INTEGER NOT NULL, PRIMARY KEY (table_name, row_id))');
         final batch = db.batch();
-        final sampleIds = <String, int>{};
-        void add(String table, Row values) {
-          final id = (sampleIds[table] ?? 0) + 1;
-          sampleIds[table] = id;
-          batch.insert(table, {'id': id, ...values});
-          batch.insert('sample_records', {'table_name': table, 'row_id': id});
+        for (final (table, row) in sampleData()) {
+          batch.insert(table, row);
+          batch.insert('sample_records', {'table_name': table, 'row_id': row['id']});
         }
-        Row route(String name, int meal, int other, int ca, int kd) => {
-              'name': name, 'meal': meal, 'wash': 200000,
-              'other': other, 'ca': ca, 'kd': kd,
-            };
-        final routes = [
-          route('Lộc Nam Tiến → Trại Nguyễn Văn - Quảng Ngãi', 1200000, 150000, 13, 2),
-          route('Lộc Nam Tiến ⇄ Lê Văn Mạnh', 200000, 0, 4, 1),
-          route('Lộc Nam Tiến → Vương Trung Chiến → Lộc Nam Tiến', 200000, 0, 4, 1),
-          route('Đăk Ơ → Vũ Văn Hoà → Trại Lộc Nam Tiến', 200000, 0, 0, 1),
-        ];
-        for (final row in routes) {
-          add('routes', row);
-        }
-        for (final row in [
-          {'date': '2026-11-05', 'note': 'CN PLX Đắk Nông CH 85', 'price': 29440, 'amount': 7560104},
-          {'date': '2026-11-13', 'note': '', 'price': 27350, 'amount': 6583282},
-          {'date': '2026-11-17', 'note': '', 'price': 26820, 'amount': 7450000},
-          {'date': '2026-11-19', 'note': '', 'price': 26340, 'amount': 7360000},
-        ]) {
-          add('fuel', row);
-        }
-        for (final date in ['2026-11-05', '2026-11-13', '2026-11-19']) {
-          add('advance', {'date': date, 'note': '', 'amount': 5000000});
-        }
-        for (final row in [
-          {'date': '2026-11-01', 'note': 'Dây cáp lock cửa', 'amount': 300000},
-          {'date': '2026-11-06', 'note': 'Khiển ben không dây', 'amount': 1000000},
-          {'date': '2026-11-06', 'note': 'Bơm mỡ & tẩy xe', 'amount': 500000},
-          {'date': '2026-11-06', 'note': 'Cơm trại tháng 11', 'amount': 1000000},
-        ]) {
-          add('repair', row);
-        }
-        void trip(String date, String name, int km, int price, Row costs) {
-          add('trips', {
-            ...costs, 'date': date, 'name': name, 'km': km, 'price': price,
-          });
-        }
-        trip('2026-11-02', text(routes[1], 'name'), 340, 30840, routes[1]);
-        trip('2026-11-05', 'Lộc Nam Tiến → Trại Lê Văn Mạnh → Đăk Ơ', 250, 30840, routes[1]);
-        trip('2026-11-07', text(routes[3], 'name'), 293, 29260, routes[3]);
-        trip('2026-11-09', 'Lộc Nam Tiến → Lê Văn Mạnh → Trại Lộc Nam Tiến', 343, 29440, routes[1]);
-        trip('2026-11-13', text(routes[2], 'name'), 422, 29440, routes[2]);
-        trip('2026-11-16', text(routes[0], 'name'), 980, 27350, routes[0]);
-        trip('2026-11-19', 'Lộc Nam Tiến → Trại Nguyễn Văn Quảng Ngãi → Trại Đăk Ơ', 1110, 26820, routes[0]);
         await batch.commit(noResult: true);
       },
     );
@@ -265,9 +267,33 @@ class Store {
     return rows.isNotEmpty;
   }
 
-  Future<int> clearSampleData() => db.transaction((txn) async {
+  Future<List<(String, Row)>> legacySampleCandidates() async {
+    final marks = await db.query('sample_records');
+    final marked = marks.map((row) => '${row['table_name']}:${row['row_id']}').toSet();
+    final result = <(String, Row)>[];
+    for (final (table, sample) in sampleData()) {
+      if (marked.contains('$table:${sample['id']}')) continue;
+      final rows = await db.query(table, where: 'id = ?', whereArgs: [sample['id']]);
+      if (rows.isNotEmpty && matchesSample(table, rows.single, sample)) {
+        result.add((table, sample));
+      }
+    }
+    return result;
+  }
+
+  Future<int> clearSampleData(List<(String, Row)> selectedLegacy) => db.transaction((txn) async {
     final records = await txn.query('sample_records');
     var count = 0;
+    for (final (table, sample) in selectedLegacy) {
+      if (!_columns.containsKey(table) || table == 'monthly_opening') {
+        throw StateError('Bản ghi cần xóa không hợp lệ.');
+      }
+      final rows = await txn.query(table, where: 'id = ?', whereArgs: [sample['id']]);
+      if (rows.length != 1 || !matchesSample(table, rows.single, sample)) {
+        throw StateError('Dữ liệu đã thay đổi; hãy xem lại danh sách trước khi xóa.');
+      }
+      count += await txn.delete(table, where: 'id = ?', whereArgs: [sample['id']]);
+    }
     for (final record in records) {
       final table = record['table_name'] as String;
       if (!_columns.containsKey(table) || table == 'monthly_opening') {

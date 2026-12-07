@@ -221,22 +221,49 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> clearSamples() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Xóa dữ liệu mẫu?'),
-        content: const Text('Chỉ xóa các bản ghi mẫu được đánh dấu và chưa sửa, gồm cả tuyến mẫu. Dữ liệu cũ không có dấu nhận diện sẽ không bị xóa.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Xóa dữ liệu mẫu')),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
     await runAction(() async {
-      final count = await widget.store.clearSampleData();
+      final candidates = await widget.store.legacySampleCandidates();
+      if (!mounted) return;
+      final selected = <int>{};
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(builder: (context, update) => AlertDialog(
+          title: const Text('Xóa dữ liệu mẫu?'),
+          content: SizedBox(width: double.maxFinite, child: SingleChildScrollView(child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Các bản ghi mẫu có đánh dấu và chưa sửa sẽ bị xóa, gồm cả tuyến mẫu.'),
+              if (candidates.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text('Các bản ghi dưới đây giống dữ liệu mẫu cũ nhưng không có dấu nhận diện. Chúng có thể là dữ liệu thật; chỉ tích những mục anh chắc chắn muốn xóa.'),
+                for (var i = 0; i < candidates.length; i++)
+                  CheckboxListTile(
+                    value: selected.contains(i),
+                    onChanged: (value) => update(() {
+                      if (value == true) { selected.add(i); } else { selected.remove(i); }
+                    }),
+                    title: Text(switch (candidates[i].$1) {
+                      'fuel' => 'Dầu', 'advance' => 'Tiền ứng', 'repair' => 'Sửa chữa',
+                      'routes' => 'Tuyến mẫu', _ => 'Chuyến xe',
+                    }),
+                    subtitle: Text(candidates[i].$2.entries.where((e) => e.key != 'id' && e.value != null)
+                        .map((e) => '${e.key}: ${e.value}').join(' • ')),
+                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
+              ],
+            ],
+          ))),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Hủy')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Xóa mục đã xác nhận')),
+          ],
+        )),
+      );
+      if (confirmed != true) return;
+      final count = await widget.store.clearSampleData([for (final index in selected) candidates[index]]);
       await load();
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã xóa $count bản ghi mẫu có đánh dấu. Dữ liệu cũ chưa được đánh dấu không tự xóa.')));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Đã xóa $count bản ghi.')));
     });
   }
 

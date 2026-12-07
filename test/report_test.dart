@@ -5,6 +5,14 @@ import 'package:hai_oanh_36h06207_app/data.dart';
 import 'package:hai_oanh_36h06207_app/report.dart';
 
 void main() {
+  test('bản ghi mẫu cũ chỉ được đề xuất nếu mọi trường vẫn khớp', () {
+    final (table, sample) = sampleData().firstWhere((entry) => entry.$1 == 'fuel');
+    expect(matchesSample(table, Map.of(sample), sample), isTrue);
+    expect(matchesSample(table, {...sample, 'liters': 20.0}, sample), isFalse);
+    expect(matchesSample(table, {...sample, 'amount': 1}, sample), isFalse);
+    expect(matchesSample(table, {...sample, 'id': 42}, sample), isFalse);
+  });
+
   test('khôi phục đúng các bảng, chấp nhận bản cũ không có số dư', () {
     final backup = {
       'format': 'so-xe-36h06207', 'version': 2,
