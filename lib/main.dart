@@ -2,7 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'data.dart';
+import 'data.dart' hide Row;
+import 'data.dart' as storage show Row;
 import 'report.dart';
 
 void main() {
@@ -47,7 +48,7 @@ class _HomeState extends State<Home> {
   int tab = 0;
   ReportData? data;
   String? loadError;
-  List<Row> routes = [];
+  List<storage.Row> routes = [];
   int loadGeneration = 0;
 
   @override
@@ -92,14 +93,14 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Future<void> edit(String table, [Row? row]) async {
+  Future<void> edit(String table, [storage.Row? row]) async {
     final changed = await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => EntryPage(store: widget.store, table: table, month: month, row: row, routes: routes),
     ));
     if (changed == true) await load();
   }
 
-  Future<void> remove(String table, Row row) async {
+  Future<void> remove(String table, storage.Row row) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -119,7 +120,7 @@ class _HomeState extends State<Home> {
     }
   }
 
-  Widget recordList(String table, List<Row> rows) => Column(children: [
+  Widget recordList(String table, List<storage.Row> rows) => Column(children: [
         if (rows.isEmpty) const Padding(padding: EdgeInsets.all(16), child: Text('Chưa có dữ liệu.')),
         for (final row in rows)
           Card(child: ListTile(
@@ -240,8 +241,8 @@ class EntryPage extends StatefulWidget {
   final Store store;
   final String table;
   final String month;
-  final List<Row> routes;
-  final Row? row;
+  final List<storage.Row> routes;
+  final storage.Row? row;
   @override
   State<EntryPage> createState() => _EntryPageState();
 }
